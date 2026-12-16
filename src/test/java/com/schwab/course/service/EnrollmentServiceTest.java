@@ -46,7 +46,7 @@ class EnrollmentServiceTest {
     }
     @Test void concurrentEnrollmentsNeverExceedCapacity() throws Exception {
         int capacity = 5, count = 40; EnrollmentService s = new EnrollmentService(capacity);
-        ExecutorService pool = Executors.newFixedThreadPool(8); CountDownLatch ready = new CountDownLatch(count), start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(8); CountDownLatch ready = new CountDownLatch(8), start = new CountDownLatch(1);
         try {
             var jobs = IntStream.range(0, count).<Callable<EnrollmentResponse>>mapToObj(i -> () -> { ready.countDown(); start.await(); return s.enroll("learner-" + i, true); }).toList();
             var futures = jobs.stream().map(pool::submit).toList(); assertTrue(ready.await(5, TimeUnit.SECONDS)); start.countDown();
