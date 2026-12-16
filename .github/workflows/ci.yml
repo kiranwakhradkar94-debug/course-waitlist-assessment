@@ -18,3 +18,44 @@ jobs:
           cache: maven
       - name: Build and test
         run: mvn --batch-mode --no-transfer-progress clean verify
+      - name: Start Spring Boot and verify REST API over HTTP
+        run: |
+          java -jar target/course-waitlist-1.0.0.jar > /tmp/course-waitlist.log 2>&1 &
+          APP_PID=$!
+          trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
+
+          for attempt in {1..30}; do
+            if curl --silent --fail http://localhost:8080/api/enrollments > /tmp/initial.json; then
+              break
+            fi
+            sleep 2
+          done
+          test -s /tmp/initial.json || { cat /tmp/course-waitlist.log; exit 1; }
+
+          # Initial state and available capacity
+          jq -e '.capacity == 2 and (.enrolled | length) == 0 and (.waitlist | length) == 0' /tmp/initial.json
+
+          # Fill both seats, then verify the third learner is waitlisted.
+          curl --silent --show-error --fail -X POST http://localhost:8080/api/enrollments -H 'Content-Type: application/json' -d '{"learnerId":"http-a","prerequisitesMet":true}' | jq -e '.status == "ENROLLED"'
+          curl --silent --show-error --fail -X POST http://localhost:8080/api/enrollments -H 'Content-Type: application/json' -d '{"learnerId":"http-b","prerequisitesMet":true}' | jq -e '.status == "ENROLLED"'
+          curl --silent --show-error --fail -X POST http://localhost:8080/api/enrollments -H 'Content-Type: application/json' -d '{"learnerId":"http-c","prerequisitesMet":true}' | jq -e '.status == "WAITLISTED"'
+
+          # Duplicate enrollment must not create a second queue entry.
+          curl --silent --show-error --fail -X POST http://localhost:8080/api/enrollments -H 'Content-Type: application/json' -d '{"learnerId":"http-c","prerequisitesMet":true}' | jq -e '.status == "WAITLISTED"'
+          curl --silent --show-error --fail http://localhost:8080/api/enrollments | jq -e '(.waitlist == ["http-c"])'
+
+          # Dropping a seat must promote the FIFO waitlisted learner.
+          curl --silent --show-error --fail -X DELETE http://localhost:8080/api/enrollments/http-a | jq -e '.status == "DROPPED"'
+          curl --silent --show-error --fail http://localhost:8080/api/enrollments | jq -e '(.enrolled == ["http-b","http-c"]) and (.waitlist | length == 0) and (.learnerStatuses["http-c"] == "ENROLLED")'
+
+          # Prerequisite failure is rejected without recording an enrollment.
+          curl --silent --show-error --fail -X POST http://localhost:8080/api/enrollments -H 'Content-Type: application/json' -d '{"learnerId":"http-ineligible","prerequisitesMet":false}' | jq -e '.status == null'
+          curl --silent --show-error --fail http://localhost:8080/api/enrollments | jq -e '(.learnerStatuses | has("http-ineligible") | not)'
+
+          # Repeated drop is harmless; dropping an unknown learner returns no status.
+          curl --silent --show-error --fail -X DELETE http://localhost:8080/api/enrollments/http-a | jq -e '.status == "DROPPED"'
+          curl --silent --show-error --fail -X DELETE http://localhost:8080/api/enrollments/not-enrolled | jq -e '.status == null'
+
+          # Blank learner IDs are rejected with HTTP 400.
+          HTTP_STATUS=$(curl --silent --output /tmp/invalid.json --write-out '%{http_code}' -X POST http://localhost:8080/api/enrollments -H 'Content-Type: application/json' -d '{"learnerId":" ","prerequisitesMet":true}')
+          test "$HTTP_STATUS" = "400"
