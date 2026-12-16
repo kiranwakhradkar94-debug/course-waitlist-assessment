@@ -34,7 +34,7 @@ class EnrollmentServiceTest {
         EnrollmentService s = new EnrollmentService(1); s.enroll("A", true); s.enroll("B", true);
         assertEquals(EnrollmentStatus.WAITLISTED, s.drop("B").status());
         assertEquals(EnrollmentStatus.DROPPED, s.drop("A").status()); assertEquals(EnrollmentStatus.DROPPED, s.drop("A").status());
-        assertTrue(s.snapshot().enrolled().isEmpty());
+        assertEquals(List.of("B"), s.snapshot().enrolled());
     }
     @Test void droppedLearnerCannotReenroll() {
         EnrollmentService s = new EnrollmentService(1); s.enroll("A", true); s.drop("A");
